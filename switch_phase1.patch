@@ -1,0 +1,760 @@
+diff -ruN -x .git orig_pristine/CMakeLists.txt TwinsanityEvolved-main/CMakeLists.txt
+--- a/CMakeLists.txt	2026-11-28 23:36:37.493761278 -0600
++++ b/CMakeLists.txt	2026-11-28 23:38:09.029191061 -0600
+@@ -54,6 +54,33 @@
+ if(TE_VITA_NATIVE)
+     add_compile_definitions(TE_NATIVE=1)   # the runner and the host side (te_host.h's address model, runner/te_native.h)
+ endif()
++# The Nintendo Switch lane: cross-compiled through cmake/switch.toolchain.cmake (devkitA64 = aarch64-none-elf GCC, newlib,
++# libnx; the switch-* presets), which sets NINTENDO_SWITCH. Every Switch difference in this tree sits under
++# `if(NINTENDO_SWITCH)`; the macOS, Linux, Windows and Vita configurations are untouched by it. What differs: the game's
++# code is the wasm2c MODULE (the decomp is ILP32; a 64-bit AArch64 cannot compile it natively: no TE_VITA_NATIVE arm), no
++# Qt6 launcher (never part of this build: the engine's PS2R_LAUNCHER stays OFF in the ExternalProject below -- the game
++# boots straight from sdmc:/switch/twinsanityevolved/), SDL2 + Mesa/EGL + FFmpeg from the devkitPro portlibs
++# (cmake/switch_portlibs.cmake), no save states / mod importer / host-run tests, the runner's arguments baked
++# (runner/te_switch.cpp), the executable packed as a .nro (cmake/switch_nro.cmake).
++if(NINTENDO_SWITCH AND (TE_VITA OR VITA))
++    message(FATAL_ERROR "TwinsanityEvolved: NINTENDO_SWITCH and the Vita lane are two different toolchains")
++endif()
++if(NINTENDO_SWITCH AND NOT CMAKE_CROSSCOMPILING)
++    message(FATAL_ERROR "TwinsanityEvolved: NINTENDO_SWITCH is set but this is not a cross build -- configure with --preset switch-release (cmake/switch.toolchain.cmake)")
++endif()
++if(NINTENDO_SWITCH)
++    # The engine's ps2e_draw arm on the Switch (PS2R_PS2E_DRAW_BACKEND): gl = Mesa's desktop GL core over EGL through SDL2
++    # (the engine's only GL adapter: GL 4.1 core shaders, glClipControl; plan B = a GLES3 rewrite of its GLSL like the Vita's
++    # VitaGlsl, plan C = a deko3d render::Backend); null = no GL at all (draws counted, nothing rasterised: the first boot
++    # of a port, to bring up window / input / audio / disc / the module before any picture).
++    set(TE_SWITCH_DRAW_BACKEND "gl" CACHE STRING "Switch: the ps2e_draw arm (gl | null)")
++    set_property(CACHE TE_SWITCH_DRAW_BACKEND PROPERTY STRINGS gl null)
++    set(TE_SWITCH_TITLE_NAME "TwinsanityEvolved" CACHE STRING "Switch: the .nro's title (the NACP)")
++    set(TE_SWITCH_TITLE_AUTHOR "TwinsanityEvolved contributors" CACHE STRING "Switch: the .nro's author (the NACP)")
++    set(TE_SWITCH_TITLE_VERSION "0.1.0" CACHE STRING "Switch: the .nro's version (the NACP)")
++    # TE_SWITCH_NXLINK: the log also goes to a PC over `nxlink -s` (the Switch's TTY); the file under sdmc:/ is always written
++    option(TE_SWITCH_NXLINK "Switch: stdio over nxlink (socketInitializeDefault + nxlinkStdio) as well as the log file" ON)
++endif()
+ find_package(Python3 3.8 COMPONENTS Interpreter REQUIRED)
+ 
+ set(TE_GAME "${CMAKE_SOURCE_DIR}/game")
+@@ -372,10 +399,23 @@
+     if(TE_VITA_W2C_LTO)
+         target_compile_options(tegame PRIVATE -flto -fno-fat-lto-objects)
+     endif()
++elseif(NINTENDO_SWITCH)
++    # The module's code on the A57 (AArch64: the 64-bit loads / stores and the bounds compare are native here, unlike the
++    # Vita's ARMv7): -O2, the same flags the Vita's measured best uses (-fno-math-errno: wasm's f32.sqrt is a bare FSQRT).
++    # The bounds checks stay ON (WASM_RT_MEMCHECK_BOUNDS_CHECK above): the Vita's unchecked build (w2c_unchecked.py) is a
++    # measured optimisation for later, not a bring-up setting. TE_SWITCH_W2C_FLAGS / _LTO are for a device A/B.
++    set(TE_SWITCH_W2C_FLAGS "-O2;-fno-math-errno" CACHE STRING "Switch: the w2c parts' optimisation flags (a ;-list)")
++    set_source_files_properties(${TE_W2C_SOURCES} PROPERTIES COMPILE_OPTIONS "${TE_SWITCH_W2C_FLAGS}")
+ else()
+     set_source_files_properties(${TE_W2C_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")   # 39 MB of C: -O1 keeps the build minutes, not hours
+ endif()
+ add_dependencies(tegame te_seam)
++if(NINTENDO_SWITCH)
++    # newlib (devkitA64) has no <sys/mman.h> (wasm-rt-impl.c includes it unconditionally; never called: WASM_RT_USE_MMAP=0) and
++    # no sigsetjmp / siglongjmp (wasm-rt.h's trap unwinding): the lane supplies both (platform/nativeee/switch/shim)
++    target_include_directories(tegame BEFORE PUBLIC "${CMAKE_SOURCE_DIR}/platform/nativeee/switch/shim")
++    target_compile_options(tegame PUBLIC "$<$<COMPILE_LANGUAGE:C,CXX>:-include${CMAKE_SOURCE_DIR}/platform/nativeee/switch/shim/te_switch_setjmp.h>")
++endif()
+ if(WIN32)
+     # The runtime's per-thread state stays PLAIN GLOBALS on the Windows lane as on macOS. CMake has no C99
+     # flag for clang-cl (it compiles C17), so wasm-rt.h's own chain picks `_Thread_local`, and under `_MSC_VER` it would
+@@ -477,6 +517,15 @@
+          "-DFFMPEG_AVUTIL_LIBRARY=${TE_VITA_FFMPEG}/lib/libavutil.a"
+          "-DFFMPEG_SWSCALE_LIBRARY=${TE_VITA_FFMPEG}/lib/libswscale.a")
+ endif()
++if(NINTENDO_SWITCH)
++    # The engine's own configure reads the same toolchain file (forwarded above: CMAKE_TOOLCHAIN_FILE) and so sees
++    # NINTENDO_SWITCH, SDL2::SDL2 and OpenGL::GL (cmake/switch_portlibs.cmake). The launcher (Qt 6: engine/app/launcher) is
++    # off -- it is off by default and named here so no later default can turn a desktop GUI into a Switch dependency.
++    list(APPEND TE_ENGINE_FORWARDED_ARGS -DPS2R_PS2E_DRAW_BACKEND=${TE_SWITCH_DRAW_BACKEND} -DPS2R_LAUNCHER=OFF)
++    if(TE_DIST OR TE_LTO)
++        message(FATAL_ERROR "TwinsanityEvolved: TE_DIST / TE_LTO are the desktop lanes' release shape; the Switch lane is the switch-* presets")
++    endif()
++endif()
+ if(TE_DIST)
+     set(PS2R_FETCH_SDL2 ON CACHE BOOL "" FORCE)
+     set(CMAKE_DISABLE_FIND_PACKAGE_SDL2 ON)
+@@ -592,6 +641,15 @@
+     include("${TE_ENGINE}/cmake/OpenGlDependency.cmake")
+     target_link_libraries(nativeee_libs INTERFACE SDL2::SDL2 OpenGL::GL FFmpeg::avcodec FFmpeg::swscale FFmpeg::avutil m)
+     target_link_options(nativeee_libs INTERFACE "LINKER:--whole-archive,-lpthread,--no-whole-archive")
++elseif(NINTENDO_SWITCH)
++    # devkitPro portlibs, all static (cmake/switch_portlibs.cmake made SDL2::SDL2 and OpenGL::GL; the engine's
++    # Sdl2Dependency.cmake found the targets and stopped). FFmpeg: switch-ffmpeg's archives through the engine's finder (the
++    # CMAKE_FIND_ROOT_PATH of the toolchain reaches portlibs/switch/lib), then what a static libavcodec needs of its own
++    # (zlib, bz2, lzma, libm: pkg-config --static), each archive after the one that uses it: avcodec -> swscale -> avutil.
++    include("${TE_ENGINE}/cmake/FindFFmpeg.cmake")
++    set(TE_HAVE_SDL_INPUT 1)   # SDL2's joystick / game-controller layer over HID: the engine's InputSystem
++    target_link_libraries(nativeee_libs INTERFACE Threads::Threads SDL2::SDL2 OpenGL::GL
++        FFmpeg::avcodec FFmpeg::swscale FFmpeg::avutil ${TE_SWITCH_FFMPEG_STATIC_DEPS} m)
+ else()
+ find_package(OpenGL REQUIRED)
+ # FFmpeg (libavcodec / libavutil / libswscale): the movies' MPEG-2 video decoder (ps2r_ipu, behind ps2e_movie). The
+@@ -641,7 +699,7 @@
+ # The mod importer (engine/app/host/mod_import: a Mod Crate, a modified disc image, an xdelta / PPF / BPS patch or a folder of
+ # files into one overlay folder of the mods folder) and its command line tool. The launcher's Mods
+ # page links the same library (engine/app/host/mod_import/mod_import.cmake). Desktop only: the Vita never imports.
+-if(NOT TE_VITA)
++if(NOT TE_VITA AND NOT NINTENDO_SWITCH)   # (nor the Switch: the mod tool is a PC program)
+     set(MOD_IMPORT_ENGINE_ROOT "${TE_ENGINE}")
+     set(MOD_IMPORT_GAME_DIR "${CMAKE_SOURCE_DIR}/game")
+     include("${TE_ENGINE}/app/host/mod_import/mod_import.cmake")
+@@ -676,7 +734,7 @@
+ else()
+     set(TE_FIBER_SWITCH runner/te_fiber_switch.S)     # AAPCS64 / SysV x86-64
+ endif()
+-if(TE_VITA)
++if(TE_VITA OR NINTENDO_SWITCH)
+     set(TE_SAVESTATE_RUNNER runner/te_savestate_null.cpp)   # no fixed-address image / relaunch on the device: every entry refuses
+ else()
+     set(TE_SAVESTATE_RUNNER runner/te_savestate.cpp)
+@@ -761,6 +819,17 @@
+     file(WRITE "${CMAKE_BINARY_DIR}/vita_link.ld" "${TE_VITA_LD_SCRIPT}\n")
+     target_link_options(twinsanityevolved PRIVATE "-Wl,-T,${CMAKE_BINARY_DIR}/vita_link.ld")
+ endif()
++if(NINTENDO_SWITCH)
++    # The Switch runner: the baked arguments + the log (sdmc:/switch/twinsanityevolved/, runner/te_switch.cpp), the AArch64
++    # fiber switch (te_fiber_switch.S's __aarch64__ arm, on a heap block: libnx has no mmap -- te_fiber.c), the save-state
++    # runner's refusing arm (te_savestate_null.cpp: no second process, no fixed-address image). The wasm2c runtime's
++    # <sys/mman.h> / sigsetjmp come from platform/nativeee/switch/shim (tegame, above); no -Wl,-q / linker script:
++    # the .nro is made by elf2nro from the plain ELF (cmake/switch_nro.cmake).
++    target_sources(twinsanityevolved PRIVATE runner/te_switch.cpp)
++    if(TE_SWITCH_NXLINK)
++        target_compile_definitions(twinsanityevolved PRIVATE TE_SWITCH_NXLINK=1)
++    endif()
++endif()
+ if(WIN32)
+     # Save states carry return addresses into this image: the image must load at the same address in the saving
+     # and the loading process. POSIX re-execs without ASLR (te_savestate.cpp EnsureNoAslr); Windows has no per-process
+@@ -778,7 +847,7 @@
+ set_target_properties(te_fiber_test PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+ target_include_directories(te_fiber_test PRIVATE "${CMAKE_SOURCE_DIR}/runner")
+ target_compile_options(te_fiber_test PRIVATE -Wall -Wextra)
+-if(NOT TE_VITA)   # a host-run ctest; the Vita binary cannot run here
++if(NOT TE_VITA AND NOT NINTENDO_SWITCH)   # a host-run ctest; the Vita / Switch binary cannot run here
+ add_test(NAME nativeee.te_fiber COMMAND te_fiber_test)
+ set_tests_properties(nativeee.te_fiber PROPERTIES LABELS nativeee TIMEOUT 60)
+ endif()
+@@ -787,9 +856,9 @@
+ # Link order: the module (tegame: its thunks reference every ps2e_*), the owner bodies (te_platform_host, WHOLE
+ # archive: a body nothing but a thunk references must still be linked -- the linker scans an archive once, in order),
+ # the engine, then the weak stubs LAST so a strong body anywhere earlier wins (platform/nativeee/CMakeLists.txt).
+-if(TE_VITA)
+-    # CMake's WHOLE_ARCHIVE link feature knows Linux / Darwin / Windows, not the Generic system the Vita toolchain names:
+-    # the same GNU ld bracket spelled out.
++if(TE_VITA OR NINTENDO_SWITCH)
++    # CMake's WHOLE_ARCHIVE link feature knows Linux / Darwin / Windows, not the Generic system the Vita and Switch toolchains
++    # name: the same GNU ld bracket spelled out.
+     if(TE_VITA_NATIVE)
+         target_link_libraries(twinsanityevolved PRIVATE -Wl,--whole-archive te_platform_host -Wl,--no-whole-archive te_disc_identity nativeee_libs te_seam_stubs)
+     else()
+@@ -840,6 +909,14 @@
+     vita_create_vpk(twinsanityevolved.vpk ${VITA_TITLEID} eboot.bin VERSION ${VITA_VERSION} NAME ${VITA_APP_NAME} ${TE_VITA_VPK_EXTRA})
+     add_custom_target(twinsanityevolved_vpk ALL DEPENDS twinsanityevolved.vpk)
+     message(STATUS "TwinsanityEvolved: the Vita lane -- ${CMAKE_BINARY_DIR}/twinsanityevolved.vpk (title id ${VITA_TITLEID}); the judges' tools and the tests are host-only and skipped")
++elseif(NINTENDO_SWITCH)
++    # The .nro (cmake/switch_nro.cmake: nacptool + elf2nro). The disc image, the settings and the memory cards live under
++    # sdmc:/switch/twinsanityevolved/ (runner/te_switch.cpp) -- game data is never part of the package. The icon is the
++    # 256x256 JPEG tools/switch/icon.jpg when the tree has one (hbmenu shows the default without it).
++    include("${CMAKE_SOURCE_DIR}/cmake/switch_nro.cmake")
++    te_switch_add_nro(twinsanityevolved NAME "${TE_SWITCH_TITLE_NAME}" AUTHOR "${TE_SWITCH_TITLE_AUTHOR}"
++                      VERSION "${TE_SWITCH_TITLE_VERSION}" ICON "${CMAKE_SOURCE_DIR}/tools/switch/icon.jpg")
++    message(STATUS "TwinsanityEvolved: the Switch lane -- ${CMAKE_BINARY_DIR}/twinsanityevolved.nro (draw arm: ${TE_SWITCH_DRAW_BACKEND}); the judges' tools and the tests are host-only and skipped")
+ else()
+ # tools/judges: the graphics seam's host self-test (no game module; its frame is judged by title_frame_judge.py)
+ add_executable(te_graphics_selftest tools/judges/graphics_selftest.cpp)
+diff -ruN -x .git orig_pristine/CMakePresets.json TwinsanityEvolved-main/CMakePresets.json
+--- a/CMakePresets.json	2026-11-28 23:36:37.493859392 -0600
++++ b/CMakePresets.json	2026-11-28 23:38:21.327872768 -0600
+@@ -64,6 +64,38 @@
+       "inherits": "vita-base",
+       "binaryDir": "${sourceDir}/build-vita-module",
+       "cacheVariables": { "TE_VITA_NATIVE": "OFF" }
++    },
++    {
++      "name": "switch-base",
++      "hidden": true,
++      "description": "The Nintendo Switch lane's common settings: cmake/switch.toolchain.cmake wraps devkitPro's Switch.cmake (devkitA64 = aarch64-none-elf GCC, newlib, libnx; DEVKITPRO in the environment, else /opt/devkitpro) and the .nro's C/C++ is cross-compiled (NINTENDO_SWITCH in CMakeLists.txt: the game as the wasm2c module -- the decomp is ILP32, no native arm --, SDL2 + Mesa/EGL + FFmpeg from the devkitPro portlibs, the disc image read from sdmc:/switch/twinsanityevolved/). The wasm32 half of the build (tools/fetch_toolchain.sh: wasi-sdk + wabt) runs on the host. No Qt6 launcher, no mod tool, no host-run tests. Nothing here touches the macOS / Linux / Windows / Vita configurations.",
++      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" },
++      "generator": "Ninja",
++      "toolchainFile": "${sourceDir}/cmake/switch.toolchain.cmake",
++      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "TE_DIST": "OFF" }
++    },
++    {
++      "name": "switch-release",
++      "displayName": "Nintendo Switch (devkitA64 + libnx, Ninja, Release)",
++      "description": "The Switch package: twinsanityevolved.nro (the engine's GL arm over Mesa/EGL).",
++      "inherits": "switch-base",
++      "binaryDir": "${sourceDir}/build-switch-release"
++    },
++    {
++      "name": "switch-dev",
++      "displayName": "Nintendo Switch, RelWithDebInfo (ELF with symbols for nxlink / GDB stubs)",
++      "description": "switch-release with debug information in the ELF (the .nro is stripped of it by elf2nro anyway) and the log over nxlink.",
++      "inherits": "switch-base",
++      "binaryDir": "${sourceDir}/build-switch-dev",
++      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "TE_SWITCH_NXLINK": "ON" }
++    },
++    {
++      "name": "switch-bringup-nulldraw",
++      "displayName": "Nintendo Switch bring-up: NO graphics (ps2e_draw null arm)",
++      "description": "The port's first boot: window, input, audio, the disc, the wasm2c module and the game loop with every draw counted and nothing rasterised (PS2R_PS2E_DRAW_BACKEND=null). Proves everything but the renderer before Mesa / deko3d enters.",
++      "inherits": "switch-base",
++      "binaryDir": "${sourceDir}/build-switch-nulldraw",
++      "cacheVariables": { "TE_SWITCH_DRAW_BACKEND": "null", "TE_SWITCH_NXLINK": "ON" }
+     }
+   ],
+   "buildPresets": [
+@@ -72,7 +104,10 @@
+     { "name": "windows-clang-cl-release-lto", "configurePreset": "windows-clang-cl-release-lto", "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved", "twinsanityevolved-modtool", "te_tests", "te_fiber_test", "te_graphics_selftest", "te_pdesc"] }
+ ,
+     { "name": "vita-release",                "configurePreset": "vita-release",                "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_vpk"] },
+-    { "name": "vita-module-release",         "configurePreset": "vita-module-release",         "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_vpk"] }
++    { "name": "vita-module-release",         "configurePreset": "vita-module-release",         "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_vpk"] },
++    { "name": "switch-release",              "configurePreset": "switch-release",              "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_nro"] },
++    { "name": "switch-dev",                  "configurePreset": "switch-dev",                  "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_nro"] },
++    { "name": "switch-bringup-nulldraw",     "configurePreset": "switch-bringup-nulldraw",     "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "targets": ["twinsanityevolved_nro"] }
+   ],
+   "testPresets": [
+     { "name": "windows-clang-cl-release",     "configurePreset": "windows-clang-cl-release",     "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }, "filter": { "include": { "label": "nativeee" } }, "output": { "outputOnFailure": true }, "execution": { "timeout": 300 } },
+diff -ruN -x .git orig_pristine/cmake/switch.toolchain.cmake TwinsanityEvolved-main/cmake/switch.toolchain.cmake
+--- a/cmake/switch.toolchain.cmake	1969-12-31 18:00:00.000000000 -0600
++++ b/cmake/switch.toolchain.cmake	2026-11-28 23:36:55.201186672 -0600
+@@ -0,0 +1,77 @@
++# cmake/switch.toolchain.cmake -- the Nintendo Switch lane: devkitA64 (aarch64-none-elf GCC, newlib) + libnx + the
++# devkitPro portlibs (switch-sdl2, switch-mesa, switch-ffmpeg ...). Used by the switch-* presets only (CMakePresets.json);
++# nothing here is read by the macOS / Linux / Windows / Vita configurations.
++#
++#   DEVKITPRO   the devkitPro root ($DEVKITPRO in the environment, else /opt/devkitpro)
++#
++#   dkp-pacman -S switch-dev switch-sdl2 switch-mesa switch-ffmpeg switch-pkg-config switch-zlib switch-bzip2 switch-liblzma
++#   cmake --preset switch-release && cmake --build --preset switch-release     # -> build-switch-release/twinsanityevolved.nro
++#
++# Like the Vita lane, the wasm32 half of the build (wasi-sdk clang, wabt's wasm2c, the Python generators) runs on the HOST
++# (x86-64 / arm64 Linux or macOS, WSL2 on Windows); only the C/C++ that becomes the .nro (the wasm2c module, the wasm2c
++# runtime, platform/nativeee, the runner, the engine's archives) is compiled by devkitA64.
++#
++# WHY THE MODULE LANE AND NOT THE VITA'S "NATIVE" ONE: the decomp is ILP32 (the retail image is 32-bit MIPS: a 64-bit host
++# cannot compile it natively -- CMakeLists.txt, TE_VITA_NATIVE). The Switch's A57 is AArch64, so the game is compiled to
++# wasm32 and lowered to C by wasm2c exactly as on the desktop's linux-aarch64 build.
++
++if(NOT DEFINED ENV{DEVKITPRO})
++    if(EXISTS "/opt/devkitpro/devkitA64")
++        set(ENV{DEVKITPRO} "/opt/devkitpro")
++    else()
++        message(FATAL_ERROR "TwinsanityEvolved: DEVKITPRO is not set and /opt/devkitpro has no devkitA64 (install devkitPro: https://devkitpro.org/wiki/Getting_Started)")
++    endif()
++endif()
++set(_te_dkp "$ENV{DEVKITPRO}")
++if(NOT EXISTS "${_te_dkp}/devkitA64/bin/aarch64-none-elf-gcc")
++    message(FATAL_ERROR "TwinsanityEvolved: ${_te_dkp}/devkitA64/bin/aarch64-none-elf-gcc is missing (dkp-pacman -S switch-dev)")
++endif()
++
++# The one switch the tree's CMake reads (as the Vita SDK's toolchain sets VITA). A normal variable, so every configure that
++# reads this file -- the port's and the engine's ExternalProject (CMakeLists.txt forwards CMAKE_TOOLCHAIN_FILE) -- sees it.
++set(NINTENDO_SWITCH ON)
++
++# devkitPro's own file when the install has one (it knows its release's flags and find roots); the fallback below is the
++# same recipe every devkitA64 Makefile (switch_rules) uses, so the lane works on an install without it.
++if(EXISTS "${_te_dkp}/cmake/Switch.cmake")
++    include("${_te_dkp}/cmake/Switch.cmake")
++else()
++    set(CMAKE_SYSTEM_NAME Generic)
++    set(CMAKE_SYSTEM_PROCESSOR aarch64)
++    set(_te_bin "${_te_dkp}/devkitA64/bin")
++    set(CMAKE_C_COMPILER   "${_te_bin}/aarch64-none-elf-gcc")
++    set(CMAKE_CXX_COMPILER "${_te_bin}/aarch64-none-elf-g++")
++    set(CMAKE_ASM_COMPILER "${_te_bin}/aarch64-none-elf-gcc")
++    set(CMAKE_AR           "${_te_bin}/aarch64-none-elf-gcc-ar"     CACHE FILEPATH "")
++    set(CMAKE_RANLIB       "${_te_bin}/aarch64-none-elf-gcc-ranlib" CACHE FILEPATH "")
++    set(CMAKE_STRIP        "${_te_bin}/aarch64-none-elf-strip"      CACHE FILEPATH "")
++    # -mtp=soft: Horizon keeps the thread pointer in TPIDRRO_EL0 (read through a helper, not MRS TPIDR_EL0): EVERY object,
++    # including the portlibs', is built with it. -fPIE: an NRO is a position-independent image the loader relocates.
++    set(_te_arch "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE")
++    set(CMAKE_C_FLAGS_INIT   "${_te_arch} -isystem ${_te_dkp}/libnx/include -isystem ${_te_dkp}/portlibs/switch/include")
++    set(CMAKE_CXX_FLAGS_INIT "${CMAKE_C_FLAGS_INIT}")
++    set(CMAKE_ASM_FLAGS_INIT "${_te_arch}")
++    set(CMAKE_EXE_LINKER_FLAGS_INIT "-specs=${_te_dkp}/libnx/switch.specs ${_te_arch} -L${_te_dkp}/libnx/lib -L${_te_dkp}/portlibs/switch/lib")
++    set(CMAKE_C_STANDARD_LIBRARIES   "-lnx" CACHE STRING "")
++    set(CMAKE_CXX_STANDARD_LIBRARIES "-lnx" CACHE STRING "")
++    set(CMAKE_FIND_ROOT_PATH "${_te_dkp}/portlibs/switch" "${_te_dkp}/libnx" "${_te_dkp}")
++    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)   # the host's Python / cmake / pkg-config
++    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
++    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
++    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
++endif()
++# a link test needs the specs file's startup objects and an NRO's entry: compile-only checks (what devkitPro's file does too)
++set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
++
++# What the tree's own code and the portlibs' headers test (__SWITCH__ is not predefined by the compiler: the devkitA64
++# Makefiles add it); _GNU_SOURCE opens the POSIX names the tree uses (pread, fseeko, fileno, posix_memalign, strcasecmp)
++# under the strict -std=c++17 / -std=c99, as the Vita lane does. APPENDED: devkitPro's file may have set its own _INIT.
++foreach(_te_lang C CXX ASM)
++    string(APPEND CMAKE_${_te_lang}_FLAGS_INIT " -D__SWITCH__ -D_GNU_SOURCE")
++endforeach()
++
++# SDL2::SDL2 and OpenGL::GL for every configure that reads this file (the port's and the engine's): switch-sdl2 and
++# switch-mesa have no FindOpenGL / always-present CMake config, so cmake/switch_portlibs.cmake builds the targets from
++# the portlibs' pkg-config files. CMAKE_PROJECT_INCLUDE: read right after each project().
++set(CMAKE_PROJECT_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/switch_portlibs.cmake")
++unset(_te_dkp)
+diff -ruN -x .git orig_pristine/cmake/switch_nro.cmake TwinsanityEvolved-main/cmake/switch_nro.cmake
+--- a/cmake/switch_nro.cmake	1969-12-31 18:00:00.000000000 -0600
++++ b/cmake/switch_nro.cmake	2026-11-28 23:37:15.445187876 -0600
+@@ -0,0 +1,32 @@
++# cmake/switch_nro.cmake -- te_switch_add_nro(): the .nro (the Switch's homebrew executable) of an ELF target.
++# devkitPro's tools: nacptool (the title's name / author / version block hbmenu shows) and elf2nro (the ELF -> NRO, with the
++# NACP, an optional 256x256 JPEG icon and an optional RomFS directory). Not nx_create_nro(): its macro set differs between
++# devkitPro releases, these two tools' command lines do not.
++#
++#   te_switch_add_nro(<target> NAME <title> AUTHOR <author> VERSION <x.y.z> [ICON <icon.jpg>] [ROMFS <dir>])
++#   -> <build>/<target>.nro, built by the custom target <target>_nro (ALL)
++function(te_switch_add_nro target)
++    cmake_parse_arguments(NRO "" "NAME;AUTHOR;VERSION;ICON;ROMFS" "" ${ARGN})
++    set(_tools "$ENV{DEVKITPRO}/tools/bin")
++    find_program(TE_NACPTOOL nacptool HINTS "${_tools}" REQUIRED)
++    find_program(TE_ELF2NRO elf2nro HINTS "${_tools}" REQUIRED)
++    set(_nacp "${CMAKE_BINARY_DIR}/${target}.nacp")
++    set(_nro  "${CMAKE_BINARY_DIR}/${target}.nro")
++    add_custom_command(OUTPUT "${_nacp}"
++        COMMAND "${TE_NACPTOOL}" --create "${NRO_NAME}" "${NRO_AUTHOR}" "${NRO_VERSION}" "${_nacp}"
++        VERBATIM COMMENT "nacptool ${target}.nacp")
++    set(_args "$<TARGET_FILE:${target}>" "${_nro}" "--nacp=${_nacp}")
++    set(_deps "${_nacp}" ${target})
++    if(NRO_ICON AND EXISTS "${NRO_ICON}")
++        list(APPEND _args "--icon=${NRO_ICON}")
++        list(APPEND _deps "${NRO_ICON}")
++    endif()
++    if(NRO_ROMFS AND IS_DIRECTORY "${NRO_ROMFS}")
++        list(APPEND _args "--romfsdir=${NRO_ROMFS}")
++    endif()
++    add_custom_command(OUTPUT "${_nro}"
++        COMMAND "${TE_ELF2NRO}" ${_args}
++        DEPENDS ${_deps}
++        VERBATIM COMMENT "elf2nro ${target}.nro")
++    add_custom_target(${target}_nro ALL DEPENDS "${_nro}")
++endfunction()
+diff -ruN -x .git orig_pristine/cmake/switch_portlibs.cmake TwinsanityEvolved-main/cmake/switch_portlibs.cmake
+--- a/cmake/switch_portlibs.cmake	1969-12-31 18:00:00.000000000 -0600
++++ b/cmake/switch_portlibs.cmake	2026-11-28 23:37:09.609187529 -0600
+@@ -0,0 +1,77 @@
++# cmake/switch_portlibs.cmake -- the devkitPro portlibs the Switch lane links, as CMake targets. Included through
++# CMAKE_PROJECT_INCLUDE (cmake/switch.toolchain.cmake) after every project(): the port's and the engine's own configure.
++#
++#   SDL2::SDL2        switch-sdl2: the window + EGL GL context (video), audout/audren audio, the Joy-Con / Pro Controller
++#                     joysticks (HID). From sdl2.pc --static (the recipe every devkitPro Makefile uses: sdl2-config --libs).
++#   OpenGL::GL        switch-mesa: EGL + libglapi + the nouveau DRM backend (the same three libs switch-examples' opengl
++#                     samples link). Mesa's desktop-GL entry points (GL 4.3 core on the Switch's Maxwell) + GLES, both over EGL.
++#   TE_SWITCH_FFMPEG_STATIC_DEPS   what a static libavcodec / libswscale / libavutil need beyond themselves (zlib, bz2, lzma,
++#                     libm ...), from pkg-config --static; FindFFmpeg.cmake (engine/cmake) finds the three archives themselves.
++include_guard(GLOBAL)
++
++set(_te_dkp "$ENV{DEVKITPRO}")
++set(_te_pc_libdir "${_te_dkp}/portlibs/switch/lib/pkgconfig:${_te_dkp}/libnx/lib/pkgconfig")
++find_program(TE_SWITCH_PKG_CONFIG NAMES aarch64-none-elf-pkg-config pkg-config
++             HINTS "${_te_dkp}/portlibs/switch/bin" "${_te_dkp}/pacman/bin" "${_te_dkp}/tools/bin")
++
++# te_switch_pkg(<out-prefix> <modules...>): <prefix>_CFLAGS_I (include dirs), <prefix>_CFLAGS_OTHER, <prefix>_LIBS (tokens, link order)
++function(te_switch_pkg prefix)
++    set(${prefix}_FOUND OFF PARENT_SCOPE)
++    if(NOT TE_SWITCH_PKG_CONFIG)
++        return()
++    endif()
++    set(_run ${CMAKE_COMMAND} -E env "PKG_CONFIG_LIBDIR=${_te_pc_libdir}" "PKG_CONFIG_PATH=" "${TE_SWITCH_PKG_CONFIG}")
++    execute_process(COMMAND ${_run} --exists ${ARGN} RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
++    if(NOT _rc EQUAL 0)
++        return()
++    endif()
++    execute_process(COMMAND ${_run} --static --cflags-only-I ${ARGN} OUTPUT_VARIABLE _i OUTPUT_STRIP_TRAILING_WHITESPACE)
++    execute_process(COMMAND ${_run} --static --cflags-only-other ${ARGN} OUTPUT_VARIABLE _o OUTPUT_STRIP_TRAILING_WHITESPACE)
++    execute_process(COMMAND ${_run} --static --libs ${ARGN} OUTPUT_VARIABLE _l OUTPUT_STRIP_TRAILING_WHITESPACE)
++    execute_process(COMMAND ${_run} --modversion ${ARGN} OUTPUT_VARIABLE _v OUTPUT_STRIP_TRAILING_WHITESPACE)
++    separate_arguments(_i UNIX_COMMAND "${_i}")
++    separate_arguments(_o UNIX_COMMAND "${_o}")
++    separate_arguments(_l UNIX_COMMAND "${_l}")
++    list(TRANSFORM _i REPLACE "^-I" "")
++    string(REGEX REPLACE "[ \n].*" "" _v "${_v}")
++    set(${prefix}_CFLAGS_I "${_i}" PARENT_SCOPE)
++    set(${prefix}_CFLAGS_OTHER "${_o}" PARENT_SCOPE)
++    set(${prefix}_LIBS "${_l}" PARENT_SCOPE)
++    set(${prefix}_VERSION "${_v}" PARENT_SCOPE)
++    set(${prefix}_FOUND ON PARENT_SCOPE)
++endfunction()
++
++# --- SDL2 -----------------------------------------------------------------------------------------------------------------
++if(NOT TARGET SDL2::SDL2)
++    te_switch_pkg(TE_SWITCH_SDL2 sdl2)
++    if(TE_SWITCH_SDL2_FOUND)
++        add_library(SDL2::SDL2 INTERFACE IMPORTED GLOBAL)
++        set_property(TARGET SDL2::SDL2 PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${TE_SWITCH_SDL2_CFLAGS_I})
++        set_property(TARGET SDL2::SDL2 PROPERTY INTERFACE_COMPILE_OPTIONS ${TE_SWITCH_SDL2_CFLAGS_OTHER})
++        set_property(TARGET SDL2::SDL2 PROPERTY INTERFACE_LINK_LIBRARIES ${TE_SWITCH_SDL2_LIBS})
++        set(SDL2_VERSION "${TE_SWITCH_SDL2_VERSION}")
++        set(SDL2_DIR "pkg-config:sdl2 (devkitPro switch-sdl2)")
++    else()
++        # no pkg-config: the package's own CMake config (engine/cmake/Sdl2Dependency.cmake does the same find)
++        find_package(SDL2 CONFIG QUIET)
++    endif()
++endif()
++
++# --- OpenGL (Mesa over EGL) -----------------------------------------------------------------------------------------------
++if(NOT TARGET OpenGL::GL)
++    add_library(OpenGL::GL INTERFACE IMPORTED GLOBAL)
++    # order: the GL front (glapi) after EGL, the DRM backend last; libnx comes with the specs' standard libraries
++    set_property(TARGET OpenGL::GL PROPERTY INTERFACE_LINK_LIBRARIES -lEGL -lglapi -ldrm_nouveau)
++endif()
++
++# --- FFmpeg's static dependencies ----------------------------------------------------------------------------------------------
++te_switch_pkg(TE_SWITCH_FFMPEG libavcodec libswscale libavutil)
++set(TE_SWITCH_FFMPEG_STATIC_DEPS "")
++if(TE_SWITCH_FFMPEG_FOUND)
++    foreach(_tok ${TE_SWITCH_FFMPEG_LIBS})
++        if(NOT _tok MATCHES "^-l(avcodec|swscale|avutil)$")
++            list(APPEND TE_SWITCH_FFMPEG_STATIC_DEPS "${_tok}")
++        endif()
++    endforeach()
++endif()
++unset(_te_dkp)
+diff -ruN -x .git orig_pristine/platform/nativeee/CMakeLists.txt TwinsanityEvolved-main/platform/nativeee/CMakeLists.txt
+--- a/platform/nativeee/CMakeLists.txt	2026-11-28 23:36:37.785462660 -0600
++++ b/platform/nativeee/CMakeLists.txt	2026-11-28 23:38:11.217191191 -0600
+@@ -60,6 +60,6 @@
+ target_include_directories(te_seam_stubs PUBLIC "${TE_GEN}/seam")
+ add_dependencies(te_seam_stubs te_seam)
+ 
+-if(NOT TE_VITA)   # host-run ctests (and te_test_support, which te_pdesc links); nothing of them is packed for the Vita
++if(NOT TE_VITA AND NOT NINTENDO_SWITCH)   # host-run ctests (and te_test_support, which te_pdesc links); nothing of them is packed for the Vita / Switch
+     add_subdirectory(tests)
+ endif()
+diff -ruN -x .git orig_pristine/platform/nativeee/switch/shim/sys/mman.h TwinsanityEvolved-main/platform/nativeee/switch/shim/sys/mman.h
+--- a/platform/nativeee/switch/shim/sys/mman.h	1969-12-31 18:00:00.000000000 -0600
++++ b/platform/nativeee/switch/shim/sys/mman.h	2026-11-28 23:37:18.901188081 -0600
+@@ -0,0 +1,28 @@
++/* platform/nativeee/switch/shim/sys/mman.h -- the Switch lane's <sys/mman.h>: devkitA64's newlib has none, and the wasm2c
++ * runtime (wasm-rt-impl.c) includes the header unconditionally on every non-Windows host even when it never maps memory
++ * (WASM_RT_USE_MMAP=0, the setting every lane of this tree builds with). Declarations only; a call would be a link
++ * error, which is the intent -- the Switch lane maps nothing (libnx's virtmem / svcMapMemory are not POSIX mmap). The same
++ * shim as platform/nativeee/vita/shim/sys/mman.h; put first on tegame's include path by CMakeLists.txt under NINTENDO_SWITCH. */
++#ifndef TE_SWITCH_SHIM_SYS_MMAN_H
++#define TE_SWITCH_SHIM_SYS_MMAN_H
++#include <stddef.h>
++#include <sys/types.h>
++#define PROT_NONE 0
++#define PROT_READ 1
++#define PROT_WRITE 2
++#define PROT_EXEC 4
++#define MAP_PRIVATE 2
++#define MAP_ANONYMOUS 0x20
++#define MAP_ANON MAP_ANONYMOUS
++#define MAP_FIXED 0x10
++#define MAP_FAILED ((void*)-1)
++#ifdef __cplusplus
++extern "C" {
++#endif
++void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset);
++int munmap(void* addr, size_t length);
++int mprotect(void* addr, size_t length, int prot);
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff -ruN -x .git orig_pristine/platform/nativeee/switch/shim/te_switch_setjmp.h TwinsanityEvolved-main/platform/nativeee/switch/shim/te_switch_setjmp.h
+--- a/platform/nativeee/switch/shim/te_switch_setjmp.h	1969-12-31 18:00:00.000000000 -0600
++++ b/platform/nativeee/switch/shim/te_switch_setjmp.h	2026-11-28 23:37:21.065188210 -0600
+@@ -0,0 +1,14 @@
++/* platform/nativeee/switch/shim/te_switch_setjmp.h -- force-included (-include) into the wasm2c runtime's TUs on the Switch
++ * lane: wasm-rt.h spells its trap unwinding as sigsetjmp(buf, 1) / siglongjmp on every non-Windows host, and devkitA64's
++ * newlib defines those only for Cygwin / RTEMS. Horizon has no POSIX signals for the application, so the plain
++ * setjmp / longjmp pair IS the POSIX pair here (the signal-mask save that sigsetjmp adds has nothing to save). */
++#ifndef TE_SWITCH_SHIM_SETJMP_H
++#define TE_SWITCH_SHIM_SETJMP_H
++#include <setjmp.h>
++#ifndef sigsetjmp
++#define sigsetjmp(env, savemask) setjmp(env)
++#endif
++#ifndef siglongjmp
++#define siglongjmp(env, val) longjmp(env, val)
++#endif
++#endif
+diff -ruN -x .git orig_pristine/runner/main.cpp TwinsanityEvolved-main/runner/main.cpp
+--- a/runner/main.cpp	2026-11-28 23:36:37.797422270 -0600
++++ b/runner/main.cpp	2026-11-28 23:38:44.592029155 -0600
+@@ -17,7 +17,7 @@
+ // switch into the fiber, so the loaded game continues at its saved boundary. Both re-exec the runner without ASLR.
+ #include <csignal>
+ #include <filesystem>
+-#if defined(_WIN32) || defined(__vita__)
++#if defined(_WIN32) || defined(__vita__) || defined(__SWITCH__)
+ #include <chrono>
+ #include <thread>
+ #endif
+@@ -69,6 +69,9 @@
+ #include "te_vita.h"   // the Vita lane: baked arguments, the log file, the memory report
+ #include "te_tick_lock.h"   // the tick lock's exit line
+ #endif
++#if defined(__SWITCH__)
++#include "te_switch.h"   // the Switch lane: baked arguments, the log file under sdmc:/ (runner/te_switch.cpp)
++#endif
+ #include "te_services.h"
+ #include "te_texts.h"
+ #include "te_run.h"
+@@ -151,6 +154,8 @@
+     te::startup::AttachParentConsole();
+ #if defined(__vita__)
+     te::vita::Startup(&argc, &argv);
++#elif defined(__SWITCH__)
++    te::nx::Startup(&argc, &argv);
+ #endif
+     te::profile::StartFromEnvironment();
+     std::string iso, elf_path, elf_in_iso = "SLES_525.68";
+@@ -272,7 +277,7 @@
+     // F5 state (te_savestate_keys.h) loads with F8 in a LATER session too: a state holds the image's addresses (macOS re-spawns
+     // itself with ASLR off -- the waiting parent forwards the launcher's stop to it --, Linux re-execs under ADDR_NO_RANDOMIZE,
+     // Windows links without a dynamic base). TE_NO_RESPAWN=1 opts out (states then load in the saving session only).
+-#if !defined(__vita__)   // (the Vita has no save-state mechanism: te_savestate_null.cpp)
++#if !defined(__vita__) && !defined(__SWITCH__)   // (the Vita and the Switch have no save-state mechanism: te_savestate_null.cpp)
+     if (!settings.deterministic) {
+         std::string warning;
+         te::savestate_runner::EnsureNoAslr(argc, argv, &warning);   // re-execs (and never returns) when ASLR moved us
+@@ -790,8 +795,8 @@
+     if (run_seconds) {
+         // The watchdog: the game yields at its next checkpoint (OnCheckpoint sees the flag); a game that never reaches
+         // a boundary again is left by the alarm's second firing.
+-#if defined(_WIN32) || defined(__vita__)
+-        // No SIGALRM (Win32; newlib on the Vita): a detached thread plays the alarm (the same two firings, 2 s apart).
++#if defined(_WIN32) || defined(__vita__) || defined(__SWITCH__)
++        // No SIGALRM (Win32; newlib on the Vita and devkitA64): a detached thread plays the alarm (the same two firings, 2 s apart).
+         std::thread([run_seconds] {
+             std::this_thread::sleep_for(std::chrono::seconds(run_seconds));
+             g_watchdog = 1;
+@@ -1110,6 +1115,8 @@
+ #endif
+ #if defined(__vita__)
+     te::vita::CloseLog();   // the census on the card before the process' teardown (te_vita.h)
++#elif defined(__SWITCH__)
++    te::nx::Shutdown();     // the log flushed to the SD card, nxlink closed (te_switch.h)
+ #endif
+     return g_exit_status;
+ }
+diff -ruN -x .git orig_pristine/runner/te_fiber.c TwinsanityEvolved-main/runner/te_fiber.c
+--- a/runner/te_fiber.c	2026-11-28 23:36:37.798565877 -0600
++++ b/runner/te_fiber.c	2026-11-28 23:40:31.425389620 -0600
+@@ -11,6 +11,8 @@
+ #include <stdlib.h>
+ #include <psp2/kernel/processmgr.h>
+ #include <psp2/kernel/threadmgr.h>
++#elif defined(__SWITCH__)
++#include <stdlib.h>   /* libnx has no mmap: the fiber's stack is a heap block (malloc/free, te_fiber_map_stack) */
+ #else
+ #include <sys/mman.h>
+ #endif
+@@ -169,6 +171,17 @@
+     }
+     DWORD old = 0;
+     VirtualProtect(p, guard, PAGE_NOACCESS, &old);
++#elif defined(__SWITCH__)
++    /* A heap block: libnx has no POSIX mmap / mprotect (virtmem and svcMapMemory are not it), so no guard page (an overflow
++       corrupts the heap instead of faulting) and never at the hint (save states are not built for the Switch). Unlike the
++       Vita, the register switch is expected to be safe here (Horizon does not check a system call's stack pointer against
++       the thread's stack, and the thread pointer, TPIDRRO_EL0, is not touched by the switch: the game fiber shares the
++       creating thread's TLS) -- to be confirmed on hardware; the fallback is the Vita's kernel-thread arm over libnx's
++       threadCreate + one semaphore per side. */
++    (void)want;
++    void* p = malloc(size + guard);   /* te_fiber_prepare aligns the stack top to 16 itself */
++    if (!p) return NULL;
++    want = NULL;
+ #elif defined(__vita__)
+     /* A heap block: the device has no user mapping API, so no guard page (an overflow corrupts the heap instead of
+        faulting) and never at the hint (the save states that depend on it are not built for the device). */
+@@ -194,7 +207,7 @@
+ #if defined(_WIN32)
+     (void)size;
+     VirtualFree((char*)stack - guard, 0, MEM_RELEASE);
+-#elif defined(__vita__)
++#elif defined(__vita__) || defined(__SWITCH__)
+     (void)size;
+     free((char*)stack - guard);
+ #else
+diff -ruN -x .git orig_pristine/runner/te_startup.cpp TwinsanityEvolved-main/runner/te_startup.cpp
+--- a/runner/te_startup.cpp	2026-11-28 23:36:37.799566696 -0600
++++ b/runner/te_startup.cpp	2026-11-28 23:38:38.111458382 -0600
+@@ -55,7 +55,7 @@
+     return line.substr(begin, end - begin);
+ }
+ 
+-#if !defined(_WIN32) && !defined(__vita__)
++#if !defined(_WIN32) && !defined(__vita__) && !defined(__SWITCH__)
+ // The first line a dialog command printed (its chosen path), or empty when it was cancelled or does not exist.
+ std::string FirstLineOf(const char* command) {
+     FILE* p = popen(command, "r");
+@@ -135,6 +135,8 @@
+     return path;
+ #elif defined(__vita__)
+     return {};   // the device has no file dialog: the disc is the fixed ux0:data path (runner/te_vita.cpp)
++#elif defined(__SWITCH__)
++    return {};   // no file dialog in homebrew: the disc is under sdmc:/switch/twinsanityevolved/ (runner/te_switch.cpp)
+ #elif defined(__APPLE__)
+     return FirstLineOf("/usr/bin/osascript -e 'POSIX path of (choose file with prompt "
+                        "\"Crash Twinsanity: choose your disc image (the European SLES-52568 or the North American SLUS-20909)\")' 2>/dev/null");
+diff -ruN -x .git orig_pristine/runner/te_switch.cpp TwinsanityEvolved-main/runner/te_switch.cpp
+--- a/runner/te_switch.cpp	1969-12-31 18:00:00.000000000 -0600
++++ b/runner/te_switch.cpp	2026-11-28 23:39:11.009098269 -0600
+@@ -0,0 +1,135 @@
++// te_switch.cpp -- the Nintendo Switch runner's start-up (te_switch.h). Phase-1 skeleton: it makes the runner's source set
++// complete for the Switch lane and boots the same arguments the Vita bakes; nothing here has run on a console yet.
++#include "te_switch.h"
++
++#include <switch.h>   // libnx: socketInitializeDefault, nxlinkStdio, socketExit
++
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <string>
++#include <vector>
++
++namespace te::nx {
++
++namespace {
++
++// Everything the port owns on the card, in one folder (the Vita's ux0:data/twinsanity, the desktop's game folder).
++// homebrew launched from hbmenu lives in sdmc:/switch/; the NRO may sit anywhere, the data does not move with it.
++constexpr const char* kDataDir = "sdmc:/switch/twinsanityevolved";
++
++std::vector<std::string> g_args;
++std::vector<char*> g_argv;
++FILE* g_log = nullptr;
++int g_nxlink_fd = -1;
++bool g_socket_up = false;
++
++std::string Trim(const std::string& s) {
++    size_t b = 0, e = s.size();
++    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n' || s[b] == '"')) ++b;
++    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n' || s[e - 1] == '"')) --e;
++    return s.substr(b, e - b);
++}
++
++bool Exists(const std::string& path) {
++    struct stat st;
++    return ::stat(path.c_str(), &st) == 0;
++}
++
++// THE DISC CHOICE: sdmc:/switch/twinsanityevolved/disc-image.txt -- the SAME file the launcher writes in a computer's game
++// folder: one line, the image's path. A path with a device name ("sdmc:/...") is taken as it is, anything else is relative to
++// the data folder; without the file (or when the file it names is not there), game.iso beside it.
++//   NOTE: a PS2 DVD image is larger than FAT32's 4 GiB file limit allows when the card is FAT32; format the card exFAT
++//   (the console formats and reads it natively) or the open fails -- te_switch logs the size it sees.
++std::string DiscPath() {
++    const std::string fallback = std::string(kDataDir) + "/game.iso";
++    std::ifstream f(std::string(kDataDir) + "/disc-image.txt");
++    std::string line;
++    if (!f || !std::getline(f, line)) return fallback;
++    line = Trim(line);
++    if (line.empty()) return fallback;
++    const std::string path = line.find(':') != std::string::npos ? line : std::string(kDataDir) + "/" + line;
++    return Exists(path) ? path : fallback;
++}
++
++// sdmc:/switch/twinsanityevolved/args.txt, when present, replaces the baked arguments: whitespace-separated tokens, # to end of line.
++bool ReadArgsFile(std::vector<std::string>* out) {
++    std::ifstream f(std::string(kDataDir) + "/args.txt");
++    if (!f) return false;
++    std::string line;
++    bool any = false;
++    while (std::getline(f, line)) {
++        const size_t hash = line.find('#');
++        if (hash != std::string::npos) line.resize(hash);
++        size_t i = 0;
++        while (i < line.size()) {
++            while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) ++i;
++            size_t j = i;
++            while (j < line.size() && line[j] != ' ' && line[j] != '\t' && line[j] != '\r') ++j;
++            if (j > i) { out->push_back(line.substr(i, j - i)); any = true; }
++            i = j;
++        }
++    }
++    return any;
++}
++
++}  // namespace
++
++void Startup(int* argc, char*** argv) {
++    // the folder tree (mkdir on an existing folder just fails)
++    ::mkdir("sdmc:/switch", 0777);
++    ::mkdir(kDataDir, 0777);
++    ::mkdir((std::string(kDataDir) + "/memcards").c_str(), 0777);
++
++    // the log: over nxlink (`nxlink -s twinsanityevolved.nro` on the PC) when the build asks for it AND a server started us --
++    // nxlinkStdio() dup2s stdout / stderr onto its socket, so the PC then has the log live and the card's file is not
++    // opened; otherwise (a start from hbmenu) stderr goes to a file on the card
++#if defined(TE_SWITCH_NXLINK)
++    if (R_SUCCEEDED(socketInitializeDefault())) {
++        g_socket_up = true;
++        g_nxlink_fd = nxlinkStdio();   // -1 when no nxlink server started this run
++    }
++#endif
++    if (g_nxlink_fd < 0) {
++        g_log = std::freopen((std::string(kDataDir) + "/twinsanityevolved.log").c_str(), "w", stderr);
++        if (g_log) std::setvbuf(stderr, nullptr, _IOLBF, 0);
++    }
++    std::fprintf(stderr, "[twinsanityevolved] switch: data folder %s, log %s, nxlink %s\n", kDataDir,
++                 g_nxlink_fd >= 0 ? "over nxlink" : g_log ? "on the card" : "NOT opened", g_nxlink_fd >= 0 ? "connected" : "off");
++
++    // the arguments: baked unless args.txt names them (the first slot is the program's name, as argv[0])
++    g_args.clear();
++    g_args.push_back((*argc > 0 && (*argv)[0]) ? (*argv)[0] : "twinsanityevolved");
++    std::vector<std::string> tokens;
++    const bool from_file = ReadArgsFile(&tokens);
++    if (from_file) {
++        for (auto& t : tokens) g_args.push_back(t);
++    } else {
++        // the same set the Vita bakes: no keyboard / mouse layer (the pads are the input), the memory cards and the settings
++        // file under the data folder; --hz is NOT baked, so ps2r.ini's game.hz (the Options row) decides
++        const std::string disc = DiscPath();
++        g_args.insert(g_args.end(), {"--iso", disc, "--no-kbm", "--mc-dir", std::string(kDataDir) + "/memcards",
++                                     "--config", std::string(kDataDir) + "/ps2r.ini"});
++        std::fprintf(stderr, "[twinsanityevolved] switch: disc image %s%s\n", disc.c_str(), Exists(disc) ? "" : " (NOT FOUND)");
++    }
++    g_argv.clear();
++    for (auto& a : g_args) g_argv.push_back(a.data());
++    g_argv.push_back(nullptr);
++    *argc = static_cast<int>(g_args.size());
++    *argv = g_argv.data();
++    std::fprintf(stderr, "[twinsanityevolved] switch: arguments (%s):", from_file ? "args.txt" : "built in");
++    for (int i = 1; i < *argc; ++i) std::fprintf(stderr, " %s", (*argv)[i]);
++    std::fprintf(stderr, "\n");
++}
++
++void Shutdown() {
++    std::fflush(stderr);
++    if (g_nxlink_fd >= 0) { close(g_nxlink_fd); g_nxlink_fd = -1; }
++    if (g_socket_up) { socketExit(); g_socket_up = false; }
++    if (g_log) { std::fclose(g_log); g_log = nullptr; }
++}
++
++}  // namespace te::nx
+diff -ruN -x .git orig_pristine/runner/te_switch.h TwinsanityEvolved-main/runner/te_switch.h
+--- a/runner/te_switch.h	1969-12-31 18:00:00.000000000 -0600
++++ b/runner/te_switch.h	2026-11-28 23:38:47.849193368 -0600
+@@ -0,0 +1,18 @@
++// te_switch.h -- the Nintendo Switch runner's start-up: homebrew has no command line worth using, no terminal and no home
++// directory, so the arguments are baked (or read from sdmc:/switch/twinsanityevolved/args.txt), stderr goes to a log file
++// under the same folder (and over nxlink when built with TE_SWITCH_NXLINK) and the disc image is the file named by
++// disc-image.txt there. Compiled on the Switch lane only (runner/te_switch.cpp; CMake NINTENDO_SWITCH). Phase-1 skeleton:
++// what the Vita's te_vita.cpp does beyond this (CPU/GPU clocks, the card's pace census, the memory budget report, a logger
++// thread) is added as the device runs show it is needed.
++#pragma once
++
++namespace te::nx {
++
++// Replaces argc/argv with the Switch's arguments (the storage they point at lives for the process) and redirects stderr /
++// stdout to sdmc:/switch/twinsanityevolved/twinsanityevolved.log. Called first in main().
++void Startup(int* argc, char*** argv);
++
++// The log flushed and closed, nxlink's socket service released. Called last in main().
++void Shutdown();
++
++}  // namespace te::nx
