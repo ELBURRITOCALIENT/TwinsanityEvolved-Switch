@@ -28,13 +28,13 @@ jobs:
           cd tools/toolchain
           
           echo "Descargando wasi-sdk 24.0..."
-          wget -q https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
-          tar -xzf wasi-sdk-24.0-x86_64-linux.tar.gz
+          curl -L -o wasi-sdk.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
+          tar -xzf wasi-sdk.tar.gz
           mv wasi-sdk-24.0-x86_64-linux wasi-sdk
           
           echo "Descargando wabt 1.0.42..."
-          wget -q https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-ubuntu-20.04.tar.gz
-          tar -xzf wabt-1.0.42-ubuntu-20.04.tar.gz
+          curl -L -o wabt.tar.gz https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-ubuntu-20.04.tar.gz
+          tar -xzf wabt.tar.gz
           mv wabt-1.0.42 wabt
       # -----------------------------------------------------------
 
