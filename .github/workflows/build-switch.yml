@@ -1,4 +1,4 @@
-name: Build Switch NRO
+name: Build Switch Port
 
 on:
   push:
@@ -6,45 +6,54 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-switch:
+  build:
     runs-on: ubuntu-latest
-    container:
+    container: 
       image: devkitpro/devkita64:latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout del código
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Install host build tools
+      - name: Descomprimir archivos si es necesario
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            cmake ninja-build python3 git curl ca-certificates pkg-config xz-utils bzip2 zlib1g-dev
-
-      - name: Install devkitPro Switch portlibs
-        run: |
-          dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm \
-            switch-dev switch-sdl2 switch-mesa switch-ffmpeg \
-            switch-pkg-config switch-zlib switch-bzip2 switch-liblzma
-
-      - name: Fetch wasm32 host toolchain if script exists
-        run: |
-          if [ -f "tools/fetch_toolchain.sh" ]; then
-            chmod +x tools/fetch_toolchain.sh
-            ./tools/fetch_toolchain.sh
+          if [ -f "switch_port_phase1_files.zip" ]; then
+            unzip -o switch_port_phase1_files.zip
           fi
 
-      - name: Configure and build switch-bringup-nulldraw
+      - name: Descargar wasi-sdk e instalar wabt vía pip
         run: |
-          export DEVKITPRO=/opt/devkitpro
-          cmake --preset switch-bringup-nulldraw
-          cmake --build --preset switch-bringup-nulldraw
+          # Instalamos pip (y curl por si acaso)
+          apt-get update && apt-get install -y python3-pip curl
+          
+          mkdir -p tools/toolchain
+          cd tools/toolchain
+          
+          echo "Descargando wasi-sdk 24.0..."
+          curl -L -o wasi-sdk.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
+          tar -xzf wasi-sdk.tar.gz
+          mv wasi-sdk-24.0-x86_64-linux wasi-sdk
+          
+          echo "Instalando wabt 1.0.42 vía pip..."
+          python3 -m pip install --break-system-packages wabt-package==1.0.42.0
+          
+          # Creamos la estructura de carpetas y copiamos los binarios y librerías
+          mkdir -p wabt/bin wabt/share/wabt/wasm2c
+          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
+          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
+          cp -r $(python3 -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
 
-      - name: Upload NRO artifact
+      - name: Configurar CMake
+        run: |
+          rm -rf build
+          cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=cmake/switch.toolchain.cmake
+
+      - name: Compilar
+        run: |
+          cmake --build build --config Release
+
+      - name: Guardar el archivo .nro
         uses: actions/upload-artifact@v4
         with:
-          name: twinsanityevolved-switch-nulldraw
-          path: build-switch-nulldraw/twinsanityevolved.nro
+          name: Port-Compilado-Switch
+          path: "**/*.nro"
