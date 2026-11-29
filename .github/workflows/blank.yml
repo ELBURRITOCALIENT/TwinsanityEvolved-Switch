@@ -21,12 +21,22 @@ jobs:
             unzip -o switch_port_phase1_files.zip
           fi
 
-      # --- PASO NUEVO: Descargar las herramientas (wasi-sdk y wabt) ---
+      # --- PASO CORREGIDO: Descarga manual de las herramientas ---
       - name: Descargar toolchain (wasi-sdk y wabt)
         run: |
-          chmod +x tools/fetch_toolchain.sh
-          bash tools/fetch_toolchain.sh
-      # -------------------------------------------------------------
+          mkdir -p tools/toolchain
+          cd tools/toolchain
+          
+          echo "Descargando wasi-sdk 24.0..."
+          wget -q https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
+          tar -xzf wasi-sdk-24.0-x86_64-linux.tar.gz
+          mv wasi-sdk-24.0-x86_64-linux wasi-sdk
+          
+          echo "Descargando wabt 1.0.42..."
+          wget -q https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-ubuntu-20.04.tar.gz
+          tar -xzf wabt-1.0.42-ubuntu-20.04.tar.gz
+          mv wabt-1.0.42 wabt
+      # -----------------------------------------------------------
 
       - name: Configurar CMake
         run: |
