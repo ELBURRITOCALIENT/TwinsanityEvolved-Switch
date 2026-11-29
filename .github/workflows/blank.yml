@@ -21,6 +21,13 @@ jobs:
             unzip -o switch_port_phase1_files.zip
           fi
 
+      # --- PASO NUEVO: Descargar las herramientas (wasi-sdk y wabt) ---
+      - name: Descargar toolchain (wasi-sdk y wabt)
+        run: |
+          chmod +x tools/fetch_toolchain.sh
+          bash tools/fetch_toolchain.sh
+      # -------------------------------------------------------------
+
       - name: Configurar CMake
         run: |
           rm -rf build
