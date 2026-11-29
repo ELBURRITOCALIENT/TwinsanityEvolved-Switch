@@ -1,8 +1,4 @@
 cmake_minimum_required(VERSION 3.21)
-
-# AÑADIDO: Indica a CMake que busque archivos .cmake (como switch_portlibs.cmake) dentro de la carpeta 'cmake/'
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
-
 project(TwinsanityEvolved LANGUAGES C CXX)
 # The game fiber's switch is assembly on the POSIX arms (runner/te_fiber_switch.S: AAPCS64, SysV x86-64); the Windows x64
 # arm is inline asm inside a C file (runner/te_fiber_win64.c), so the Windows lane (clang-cl) enables no assembler.

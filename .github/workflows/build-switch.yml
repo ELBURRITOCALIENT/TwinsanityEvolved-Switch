@@ -1,0 +1,50 @@
+name: Build Switch NRO
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-switch:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install host build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            cmake ninja-build python3 git curl ca-certificates pkg-config xz-utils bzip2 zlib1g-dev
+
+      - name: Install devkitPro Switch portlibs
+        run: |
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm \
+            switch-dev switch-sdl2 switch-mesa switch-ffmpeg \
+            switch-pkg-config switch-zlib switch-bzip2 switch-liblzma
+
+      - name: Fetch wasm32 host toolchain if script exists
+        run: |
+          if [ -f "tools/fetch_toolchain.sh" ]; then
+            chmod +x tools/fetch_toolchain.sh
+            ./tools/fetch_toolchain.sh
+          fi
+
+      - name: Configure and build switch-bringup-nulldraw
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          cmake --preset switch-bringup-nulldraw
+          cmake --build --preset switch-bringup-nulldraw
+
+      - name: Upload NRO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twinsanityevolved-switch-nulldraw
+          path: build-switch-nulldraw/twinsanityevolved.nro
