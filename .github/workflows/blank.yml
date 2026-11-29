@@ -22,7 +22,7 @@ jobs:
           fi
 
       # --- PASO CORREGIDO: Descarga manual de las herramientas ---
-      - name: Descargar toolchain (wasi-sdk y wabt)
+      - name: Descargar y compilar toolchain (wasi-sdk y wabt)
         run: |
           mkdir -p tools/toolchain
           cd tools/toolchain
@@ -32,10 +32,20 @@ jobs:
           tar -xzf wasi-sdk.tar.gz
           mv wasi-sdk-24.0-x86_64-linux wasi-sdk
           
-          echo "Descargando wabt 1.0.42..."
-          curl -L -o wabt.tar.gz https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-ubuntu-20.04.tar.gz
-          tar -xzf wabt.tar.gz
-          mv wabt-1.0.42 wabt
+          echo "Descargando y compilando wabt 1.0.42..."
+          curl -L -o wabt.tar.xz https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42.tar.xz
+          tar -xf wabt.tar.xz
+          cd wabt-1.0.42
+          
+          # Compilamos wabt usando CMake
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          
+          # Movemos los binarios a la ubicación que espera el proyecto
+          cd ..
+          mv wabt-1.0.42/build/wasm2c wabt-1.0.42/build/wasm-objdump wabt-1.0.42/build/wasm-ld wabt-1.0.42/build/wasm-stats wabt-1.0.42/build/wat2wasm wabt-1.0.42/build/wasm2wat . 2>/dev/null || true
+          mkdir -p wabt/bin
+          mv wasm2c wasm-objdump wasm-ld wasm-stats wat2wasm wasm2wat wabt/bin/ 2>/dev/null || true
       # -----------------------------------------------------------
 
       - name: Configurar CMake
