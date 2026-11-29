@@ -21,7 +21,7 @@ jobs:
             unzip -o switch_port_phase1_files.zip
           fi
 
-      - name: Descargar y compilar toolchain (wasi-sdk y wabt)
+      - name: Descargar wasi-sdk e instalar wabt vía pip
         run: |
           mkdir -p tools/toolchain
           cd tools/toolchain
@@ -31,16 +31,15 @@ jobs:
           tar -xzf wasi-sdk.tar.gz
           mv wasi-sdk-24.0-x86_64-linux wasi-sdk
           
-          echo "Descargando y compilando wabt 1.0.42..."
-          curl -L -o wabt.tar.gz https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz
-          tar -xzf wabt.tar.gz
-          cd wabt-1.0.42
+          echo "Instalando wabt 1.0.42 vía pip..."
+          # Instala el paquete que contiene los binarios y las librerías de C
+          pip install wabt-package==1.0.42.0
           
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
-          cmake --build build -j$(nproc)
-          # ESTA ES LA LÍNEA MÁGICA: Instala todo (binarios y archivos de C) en la carpeta correcta
-          cmake --install build --prefix $PWD/../wabt
-          cd ..
+          # Creamos la estructura de carpetas que espera el proyecto y copiamos los archivos
+          mkdir -p wabt/bin wabt/share/wabt/wasm2c
+          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
+          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
+          cp -r $(python -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
 
       - name: Configurar CMake
         run: |
