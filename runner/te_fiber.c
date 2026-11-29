@@ -11,8 +11,6 @@
 #include <stdlib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
-#elif defined(__SWITCH__)
-#include <stdlib.h>   /* libnx has no mmap: the fiber's stack is a heap block (malloc/free, te_fiber_map_stack) */
 #else
 #include <sys/mman.h>
 #endif
@@ -171,17 +169,6 @@ void* te_fiber_map_stack(uint64_t hint, size_t size, int* at_hint) {
     }
     DWORD old = 0;
     VirtualProtect(p, guard, PAGE_NOACCESS, &old);
-#elif defined(__SWITCH__)
-    /* A heap block: libnx has no POSIX mmap / mprotect (virtmem and svcMapMemory are not it), so no guard page (an overflow
-       corrupts the heap instead of faulting) and never at the hint (save states are not built for the Switch). Unlike the
-       Vita, the register switch is expected to be safe here (Horizon does not check a system call's stack pointer against
-       the thread's stack, and the thread pointer, TPIDRRO_EL0, is not touched by the switch: the game fiber shares the
-       creating thread's TLS) -- to be confirmed on hardware; the fallback is the Vita's kernel-thread arm over libnx's
-       threadCreate + one semaphore per side. */
-    (void)want;
-    void* p = malloc(size + guard);   /* te_fiber_prepare aligns the stack top to 16 itself */
-    if (!p) return NULL;
-    want = NULL;
 #elif defined(__vita__)
     /* A heap block: the device has no user mapping API, so no guard page (an overflow corrupts the heap instead of
        faulting) and never at the hint (the save states that depend on it are not built for the device). */
@@ -207,7 +194,7 @@ void te_fiber_unmap_stack(void* stack, size_t size) {
 #if defined(_WIN32)
     (void)size;
     VirtualFree((char*)stack - guard, 0, MEM_RELEASE);
-#elif defined(__vita__) || defined(__SWITCH__)
+#elif defined(__vita__)
     (void)size;
     free((char*)stack - guard);
 #else

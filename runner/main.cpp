@@ -17,7 +17,7 @@
 // switch into the fiber, so the loaded game continues at its saved boundary. Both re-exec the runner without ASLR.
 #include <csignal>
 #include <filesystem>
-#if defined(_WIN32) || defined(__vita__) || defined(__SWITCH__)
+#if defined(_WIN32) || defined(__vita__)
 #include <chrono>
 #include <thread>
 #endif
@@ -68,9 +68,6 @@
 #if defined(__vita__)
 #include "te_vita.h"   // the Vita lane: baked arguments, the log file, the memory report
 #include "te_tick_lock.h"   // the tick lock's exit line
-#endif
-#if defined(__SWITCH__)
-#include "te_switch.h"   // the Switch lane: baked arguments, the log file under sdmc:/ (runner/te_switch.cpp)
 #endif
 #include "te_services.h"
 #include "te_texts.h"
@@ -154,8 +151,6 @@ int main(int argc, char** argv) {
     te::startup::AttachParentConsole();
 #if defined(__vita__)
     te::vita::Startup(&argc, &argv);
-#elif defined(__SWITCH__)
-    te::nx::Startup(&argc, &argv);
 #endif
     te::profile::StartFromEnvironment();
     std::string iso, elf_path, elf_in_iso = "SLES_525.68";
@@ -277,7 +272,7 @@ int main(int argc, char** argv) {
     // F5 state (te_savestate_keys.h) loads with F8 in a LATER session too: a state holds the image's addresses (macOS re-spawns
     // itself with ASLR off -- the waiting parent forwards the launcher's stop to it --, Linux re-execs under ADDR_NO_RANDOMIZE,
     // Windows links without a dynamic base). TE_NO_RESPAWN=1 opts out (states then load in the saving session only).
-#if !defined(__vita__) && !defined(__SWITCH__)   // (the Vita and the Switch have no save-state mechanism: te_savestate_null.cpp)
+#if !defined(__vita__)   // (the Vita has no save-state mechanism: te_savestate_null.cpp)
     if (!settings.deterministic) {
         std::string warning;
         te::savestate_runner::EnsureNoAslr(argc, argv, &warning);   // re-execs (and never returns) when ASLR moved us
@@ -795,8 +790,8 @@ int main(int argc, char** argv) {
     if (run_seconds) {
         // The watchdog: the game yields at its next checkpoint (OnCheckpoint sees the flag); a game that never reaches
         // a boundary again is left by the alarm's second firing.
-#if defined(_WIN32) || defined(__vita__) || defined(__SWITCH__)
-        // No SIGALRM (Win32; newlib on the Vita and devkitA64): a detached thread plays the alarm (the same two firings, 2 s apart).
+#if defined(_WIN32) || defined(__vita__)
+        // No SIGALRM (Win32; newlib on the Vita): a detached thread plays the alarm (the same two firings, 2 s apart).
         std::thread([run_seconds] {
             std::this_thread::sleep_for(std::chrono::seconds(run_seconds));
             g_watchdog = 1;
@@ -1115,8 +1110,6 @@ int main(int argc, char** argv) {
 #endif
 #if defined(__vita__)
     te::vita::CloseLog();   // the census on the card before the process' teardown (te_vita.h)
-#elif defined(__SWITCH__)
-    te::nx::Shutdown();     // the log flushed to the SD card, nxlink closed (te_switch.h)
 #endif
     return g_exit_status;
 }

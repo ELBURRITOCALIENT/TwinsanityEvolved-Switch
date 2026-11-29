@@ -55,7 +55,7 @@ std::string Trimmed(const std::string& line) {
     return line.substr(begin, end - begin);
 }
 
-#if !defined(_WIN32) && !defined(__vita__) && !defined(__SWITCH__)
+#if !defined(_WIN32) && !defined(__vita__)
 // The first line a dialog command printed (its chosen path), or empty when it was cancelled or does not exist.
 std::string FirstLineOf(const char* command) {
     FILE* p = popen(command, "r");
@@ -135,8 +135,6 @@ std::string ChooseDiscImage() {
     return path;
 #elif defined(__vita__)
     return {};   // the device has no file dialog: the disc is the fixed ux0:data path (runner/te_vita.cpp)
-#elif defined(__SWITCH__)
-    return {};   // no file dialog in homebrew: the disc is under sdmc:/switch/twinsanityevolved/ (runner/te_switch.cpp)
 #elif defined(__APPLE__)
     return FirstLineOf("/usr/bin/osascript -e 'POSIX path of (choose file with prompt "
                        "\"Crash Twinsanity: choose your disc image (the European SLES-52568 or the North American SLUS-20909)\")' 2>/dev/null");
