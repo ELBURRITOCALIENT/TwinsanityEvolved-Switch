@@ -21,8 +21,7 @@ jobs:
             unzip -o switch_port_phase1_files.zip
           fi
 
-      # --- PASO CORREGIDO: Descarga manual de las herramientas ---
-      - name: Descargar y compilar toolchain (wasi-sdk y wabt)
+      - name: Descargar wasi-sdk e instalar wabt vía pip
         run: |
           mkdir -p tools/toolchain
           cd tools/toolchain
@@ -32,21 +31,15 @@ jobs:
           tar -xzf wasi-sdk.tar.gz
           mv wasi-sdk-24.0-x86_64-linux wasi-sdk
           
-          echo "Descargando y compilando wabt 1.0.42..."
-          curl -L -o wabt.tar.xz https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42.tar.xz
-          tar -xf wabt.tar.xz
-          cd wabt-1.0.42
+          echo "Instalando wabt 1.0.42 vía pip..."
+          # Instala el paquete que contiene los binarios y las librerías de C
+          pip install wabt-package==1.0.42.0
           
-          # Compilamos wabt usando CMake
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build
-          
-          # Movemos los binarios a la ubicación que espera el proyecto
-          cd ..
-          mv wabt-1.0.42/build/wasm2c wabt-1.0.42/build/wasm-objdump wabt-1.0.42/build/wasm-ld wabt-1.0.42/build/wasm-stats wabt-1.0.42/build/wat2wasm wabt-1.0.42/build/wasm2wat . 2>/dev/null || true
-          mkdir -p wabt/bin
-          mv wasm2c wasm-objdump wasm-ld wasm-stats wat2wasm wasm2wat wabt/bin/ 2>/dev/null || true
-      # -----------------------------------------------------------
+          # Creamos la estructura de carpetas que espera el proyecto y copiamos los archivos
+          mkdir -p wabt/bin wabt/share/wabt/wasm2c
+          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
+          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
+          cp -r $(python -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
 
       - name: Configurar CMake
         run: |
