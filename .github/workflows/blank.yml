@@ -23,6 +23,9 @@ jobs:
 
       - name: Descargar wasi-sdk e instalar wabt vía pip
         run: |
+          # Instalamos pip (y curl por si acaso)
+          apt-get update && apt-get install -y python3-pip curl
+          
           mkdir -p tools/toolchain
           cd tools/toolchain
           
@@ -32,14 +35,13 @@ jobs:
           mv wasi-sdk-24.0-x86_64-linux wasi-sdk
           
           echo "Instalando wabt 1.0.42 vía pip..."
-          # Instala el paquete que contiene los binarios y las librerías de C
-          pip install wabt-package==1.0.42.0
+          python3 -m pip install --break-system-packages wabt-package==1.0.42.0
           
-          # Creamos la estructura de carpetas que espera el proyecto y copiamos los archivos
+          # Creamos la estructura de carpetas y copiamos los binarios y librerías
           mkdir -p wabt/bin wabt/share/wabt/wasm2c
-          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
-          cp $(python -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
-          cp -r $(python -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
+          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
+          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
+          cp -r $(python3 -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
 
       - name: Configurar CMake
         run: |
