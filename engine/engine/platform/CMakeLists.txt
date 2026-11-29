@@ -44,7 +44,8 @@ elseif(VITA)
 else()
     target_sources(ps2r_host PRIVATE host/host_posix.cpp posix/fiber_posix.cpp)
 endif()
-target_include_directories(ps2r_host PUBLIC ${CMAKE_SOURCE_DIR})
+# CORREGIDO: Añadido /.. para encontrar los archivos correctamente
+target_include_directories(ps2r_host PUBLIC ${CMAKE_SOURCE_DIR}/..)
 target_compile_options(ps2r_host PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(ps2r_host PUBLIC Threads::Threads)
 
@@ -57,7 +58,8 @@ add_library(ps2r_platform STATIC
 if(NOT WIN32 AND NOT VITA)   # the Vita has no signals to catch (the kernel ends the application on a fault)
     target_sources(ps2r_platform PRIVATE posix/crash_handler.cpp)
 endif()
-target_include_directories(ps2r_platform PUBLIC ${CMAKE_SOURCE_DIR})
+# CORREGIDO: Añadido /..
+target_include_directories(ps2r_platform PUBLIC ${CMAKE_SOURCE_DIR}/..)
 target_compile_options(ps2r_platform PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(ps2r_platform PUBLIC ps2r_core ps2r_host Threads::Threads)
 if(WIN32)
@@ -105,7 +107,8 @@ target_sources(ps2r_platform_sdl PRIVATE   # phase7 half attached to phase6's ta
     sdl/input/keyboard_mouse_backend.cpp
     sdl/input/gamepad_backend.cpp
     sdl/input/input_system.cpp)
-target_include_directories(ps2r_platform_sdl PUBLIC ${CMAKE_SOURCE_DIR})
+# CORREGIDO: Añadido /..
+target_include_directories(ps2r_platform_sdl PUBLIC ${CMAKE_SOURCE_DIR}/..)
 target_include_directories(ps2r_platform_sdl PRIVATE ${PS2R_GENERATED_DIR})
 target_compile_options(ps2r_platform_sdl PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(ps2r_platform_sdl PUBLIC ps2r_platform SDL2::SDL2)
