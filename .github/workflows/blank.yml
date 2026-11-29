@@ -23,7 +23,8 @@ jobs:
 
       - name: Configurar CMake
         run: |
-          cmake -B build -DCMAKE_TOOLCHAIN_FILE=switch.toolchain.cmake
+          rm -rf build
+          cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=cmake/switch.toolchain.cmake
 
       - name: Compilar
         run: |
