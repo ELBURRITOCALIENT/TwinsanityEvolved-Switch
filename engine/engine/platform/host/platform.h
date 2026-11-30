@@ -68,15 +68,6 @@
 #define PS2R_HOST_MACOS 0
 #define PS2R_HOST_LINUX 0
 #define PS2R_HOST_VITA 1
-#elif defined(__SWITCH__)
-// The Nintendo Switch target (devkitPro). Switch-mesa provides desktop GL over EGL.
-#ifndef GL_GLEXT_PROTOTYPES
-#define GL_GLEXT_PROTOTYPES 1
-#endif
-#define PS2R_GL_HEADER <GL/glcorearb.h>
-#define PS2R_HOST_MACOS 0
-#define PS2R_HOST_LINUX 0
-#define PS2R_HOST_VITA 0
 #elif defined(__linux__)
 #ifndef GL_GLEXT_PROTOTYPES
 #define GL_GLEXT_PROTOTYPES 1
