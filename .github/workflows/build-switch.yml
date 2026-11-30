@@ -1,59 +1,207 @@
-name: Build Switch Port
+# .github/workflows/build-switch.yml -- the Nintendo Switch lane built in GitHub's cloud: nothing to install on a PC.
+#
+#   Runner      ubuntu-24.04 (x86-64), the job running INSIDE devkitPro's official image devkitpro/devkita64
+#               (devkitA64 = aarch64-none-elf GCC + newlib + libnx + dkp-pacman).
+#   Portlibs    dkp-pacman: switch-sdl2, switch-mesa, switch-ffmpeg, switch-pkg-config, switch-zlib, switch-bzip2,
+#               switch-liblzma (what cmake/switch_portlibs.cmake and CMakeLists.txt's NINTENDO_SWITCH arm link).
+#   Host tools  cmake, ninja, python3 from apt; the wasm32 toolchain (wasi-sdk 24 + wabt 1.0.42 + libclang) from the
+#               repository's own tools/fetch_toolchain.sh -- pinned by sha256 in tools/toolchain/PINS.sha256, the same
+#               script every other lane uses. It runs on the host side of the build (the game is compiled to wasm32, lowered
+#               to C by wasm2c, then compiled for the console by devkitA64's GCC).
+#   Presets     switch-bringup-nulldraw (no graphics: window / input / audio / disc / module boot) and switch-release
+#               (the engine's GL arm over Mesa/EGL), one matrix job each, in parallel.
+#   Output      one downloadable Artifact per preset (Actions run page -> Artifacts): twinsanityevolved.nro + its sha256 +
+#               BUILD-INFO.txt. On a failed build the console log and CMake's logs are uploaded too (build-logs-<preset>).
+#
+# NO game data is built or uploaded: the .nro is the port's code + the engine + the decompilation compiled; the player
+# supplies their own disc image on the SD card (sdmc:/switch/twinsanityevolved/, runner/te_switch.cpp).
+#
+# The image is `latest` unless the repository variable DEVKITA64_IMAGE (Settings -> Secrets and variables -> Actions ->
+# Variables) names a pinned one, e.g. devkitpro/devkita64:<dated tag> or ...@sha256:<digest> -- pin it once a build is green.
+#
+# Local validation: actionlint .github/workflows/build-switch.yml (with shellcheck).
+name: TwinsanityEvolved Switch build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-switch-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    container: 
-      image: devkitpro/devkita64:latest
-
+  switch:
+    name: switch (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    container: ${{ vars.DEVKITA64_IMAGE || 'devkitpro/devkita64:latest' }}
+    timeout-minutes: 180   # 39 MB of wasm2c C through an AArch64 GCC: a cold build is long; ccache makes the next ones short
+    strategy:
+      fail-fast: false      # a failing bring-up preset must not hide the release preset's result, or the reverse
+      matrix:
+        include:
+          - preset: switch-bringup-nulldraw
+            dir: build-switch-nulldraw      # the preset's binaryDir (CMakePresets.json)
+            draw: "null"
+          - preset: switch-release
+            dir: build-switch-release
+            draw: gl
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEBIAN_FRONTEND: noninteractive
+      # ccache in front of devkitA64's GCC for the port's and the engine's compiles (CMake reads these at first configure;
+      # the engine's ExternalProject inherits the environment). COMPILERCHECK=content: the image's compiler may be updated.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_ASM_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
-      - name: Checkout del código
-        uses: actions/checkout@v4
-
-      - name: Descomprimir archivos si es necesario
+      # --- host tools (before checkout: with git present, actions/checkout makes a real clone) --------------------------------
+      - name: Host tools (cmake, ninja, python3, ccache, curl, unzip, xz, git)
         run: |
-          if [ -f "switch_port_phase1_files.zip" ]; then
-            unzip -o switch_port_phase1_files.zip
-          fi
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends cmake ninja-build python3 ccache curl unzip xz-utils git make \
+            ca-certificates file
+          cmake --version | head -1
+          ninja --version
+          python3 --version
 
-      - name: Descargar wasi-sdk e instalar wabt vía pip
+      # --- the Switch's libraries -----------------------------------------------------------------------------------------------
+      - name: Portlibs (dkp-pacman)
         run: |
-          # Instalamos pip (y curl por si acaso)
-          apt-get update && apt-get install -y python3-pip curl
-          
-          mkdir -p tools/toolchain
-          cd tools/toolchain
-          
-          echo "Descargando wasi-sdk 24.0..."
-          curl -L -o wasi-sdk.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
-          tar -xzf wasi-sdk.tar.gz
-          mv wasi-sdk-24.0-x86_64-linux wasi-sdk
-          
-          echo "Instalando wabt 1.0.42 vía pip..."
-          python3 -m pip install --break-system-packages wabt-package==1.0.42.0
-          
-          # Creamos la estructura de carpetas y copiamos los binarios y librerías
-          mkdir -p wabt/bin wabt/share/wabt/wasm2c
-          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm2c'))") wabt/bin/
-          cp $(python3 -c "import wabt_package; print(wabt_package.get_executable('wasm-objdump'))") wabt/bin/
-          cp -r $(python3 -c "import wabt_package; print(wabt_package.runtime_dir())")/* wabt/share/wabt/wasm2c/
+          set -euo pipefail
+          pkgs="switch-sdl2 switch-mesa switch-ffmpeg switch-pkg-config switch-zlib switch-bzip2 switch-liblzma"
+          dkp-pacman -Syu --noconfirm
+          # the toolchain pieces the lane needs (the image usually has them: --needed makes this a no-op then): devkitA64,
+          # libnx, and nacptool / elf2nro (switch-tools) that cmake/switch_nro.cmake runs
+          dkp-pacman -S --needed --noconfirm switch-dev
+          for p in $pkgs; do
+            if ! dkp-pacman -Si "$p" >/dev/null 2>&1; then
+              echo "::error::devkitPro has no package named $p (check the name with: dkp-pacman -Ss <word>)"
+              exit 1
+            fi
+          done
+          # shellcheck disable=SC2086
+          dkp-pacman -S --needed --noconfirm $pkgs
+          echo "$DEVKITPRO/tools/bin" >> "$GITHUB_PATH"
+          echo "$DEVKITPRO/devkitA64/bin" >> "$GITHUB_PATH"
+          echo "$DEVKITPRO/portlibs/switch/bin" >> "$GITHUB_PATH"
 
-      - name: Configurar CMake
+      - name: What the lane links is there (devkitA64, nacptool / elf2nro, the portlibs' archives and headers)
         run: |
-          rm -rf build
-          cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=cmake/switch.toolchain.cmake
+          set -euo pipefail
+          "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" --version | head -1
+          missing=0
+          for f in tools/bin/nacptool tools/bin/elf2nro libnx/lib/libnx.a \
+                   portlibs/switch/lib/libSDL2.a portlibs/switch/lib/libEGL.a portlibs/switch/lib/libglapi.a \
+                   portlibs/switch/lib/libdrm_nouveau.a portlibs/switch/lib/libavcodec.a portlibs/switch/lib/libswscale.a \
+                   portlibs/switch/lib/libavutil.a portlibs/switch/lib/libz.a portlibs/switch/lib/libbz2.a \
+                   portlibs/switch/lib/liblzma.a portlibs/switch/lib/pkgconfig/sdl2.pc; do
+            if [ -e "$DEVKITPRO/$f" ]; then echo "ok       $f"; else echo "::error::missing  $DEVKITPRO/$f"; missing=1; fi
+          done
+          # the GL header the engine's GL arm includes (GL/glcorearb.h) comes with Mesa's package: a warning, not a stop --
+          # the engine side is Phase 2 and may use its own loader
+          if [ -e "$DEVKITPRO/portlibs/switch/include/GL/glcorearb.h" ]; then echo "ok       GL/glcorearb.h"
+          else echo "::warning::GL/glcorearb.h is not in switch-mesa's headers: $(ls "$DEVKITPRO/portlibs/switch/include/GL" 2>/dev/null | tr '\n' ' ')"; fi
+          echo "pkg-config sdl2 --static --libs:"
+          PKG_CONFIG_LIBDIR="$DEVKITPRO/portlibs/switch/lib/pkgconfig" pkg-config --static --libs sdl2 || true
+          exit "$missing"
 
-      - name: Compilar
-        run: |
-          cmake --build build --config Release
+      # --- the source and the wasm32 toolchain ----------------------------------------------------------------------------
+      - uses: actions/checkout@v7
 
-      - name: Guardar el archivo .nro
-        uses: actions/upload-artifact@v4
+      - name: Toolchain cache (wasi-sdk, wabt, libclang -- the pinned tarballs; the sha256 check runs on every fetch)
+        uses: actions/cache@v6
         with:
-          name: Port-Compilado-Switch
-          path: "**/*.nro"
+          path: |
+            tools/toolchain/*.tar.gz
+            tools/toolchain/*.tar.xz
+            tools/toolchain/*.whl
+          key: te-toolchain-switch-${{ hashFiles('tools/toolchain/PINS.sha256') }}
+
+      - name: wasm32 toolchain (tools/fetch_toolchain.sh)
+        run: bash tools/fetch_toolchain.sh
+
+      - name: ccache (restore)
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: te-ccache-switch-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: |
+            te-ccache-switch-${{ matrix.preset }}-
+
+      # --- build -------------------------------------------------------------------------------------------------------------------
+      - name: Configure (${{ matrix.preset }})
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          cmake --preset "${{ matrix.preset }}" 2>&1 | tee "logs/configure-${{ matrix.preset }}.log"
+
+      - name: Build (${{ matrix.preset }})
+        run: |
+          set -euo pipefail
+          ccache --zero-stats
+          cmake --build --preset "${{ matrix.preset }}" -j "$(nproc)" 2>&1 | tee "logs/build-${{ matrix.preset }}.log"
+          ccache --show-stats
+
+      # --- the .nro ----------------------------------------------------------------------------------------------------------------
+      - name: Stage the .nro (+ sha256, BUILD-INFO.txt)
+        run: |
+          set -euo pipefail
+          nro="${{ matrix.dir }}/twinsanityevolved.nro"
+          test -s "$nro" || { echo "::error::$nro was not produced"; exit 1; }
+          # an NRO carries the magic NRO0 at offset 0x10 (elf2nro's header); a warning only, the size is the hard check
+          if [ "$(dd if="$nro" bs=1 skip=16 count=4 2>/dev/null)" != "NRO0" ]; then echo "::warning::$nro has no NRO0 magic at 0x10"; fi
+          mkdir -p dist
+          cp "$nro" dist/twinsanityevolved.nro
+          (cd dist && sha256sum twinsanityevolved.nro | tee twinsanityevolved.nro.sha256)
+          {
+            echo "preset:      ${{ matrix.preset }}"
+            echo "draw arm:    ${{ matrix.draw }}"
+            echo "commit:      ${GITHUB_SHA}"
+            echo "ref:         ${GITHUB_REF}"
+            echo "run:         ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "image:       ${{ vars.DEVKITA64_IMAGE || 'devkitpro/devkita64:latest' }}"
+            echo "devkitA64:   $("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" --version | head -1)"
+            echo "size:        $(stat -c %s dist/twinsanityevolved.nro) bytes"
+            echo "install:     copy to sdmc:/switch/twinsanityevolved/ (hbmenu), the disc image beside it (README: disc-image.txt)"
+          } | tee dist/BUILD-INFO.txt
+
+      - name: Upload the .nro (Artifact)
+        uses: actions/upload-artifact@v7
+        with:
+          name: twinsanityevolved-${{ matrix.preset }}
+          path: |
+            dist/twinsanityevolved.nro
+            dist/twinsanityevolved.nro.sha256
+            dist/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # --- a failed build leaves its evidence --------------------------------------------------------------------------------
+      - name: Upload the logs (build failed)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-${{ matrix.preset }}
+          path: |
+            logs/*.log
+            build-*/CMakeFiles/CMakeConfigureLog.yaml
+            build-*/CMakeFiles/CMakeOutput.log
+            build-*/CMakeFiles/CMakeError.log
+            build-*/engine/CMakeFiles/CMakeConfigureLog.yaml
+            build-*/engine/CMakeFiles/CMakeError.log
+          if-no-files-found: warn
+          retention-days: 14
